@@ -1,0 +1,255 @@
+// Unit tests of the physics module, built into the engine's mealkit_tests (engine repo builds only; docs/ENGINE_MODULES.md "Tests").
+//   mealkit_tests --only physics
+#include <limits>
+#include <atomic>
+
+#include "mealkit/core/SystemRegistry.h"
+#include "mealkit/core/Composition.h"
+#include "mealkit/core/DetMath.h"
+#include "mealkit/core/Hash.h"
+#include "mealkit/core/Log.h"
+#include "mealkit/core/Memory.h"
+#include "mealkit/core/Random.h"
+#if MEALKIT_TEST_FRONT // front end (bug reports, audio): not in the Linux/macOS headless build
+#include "mealkit/platform/ProcessPool.h"
+#include <chrono>
+#include <thread>
+#endif
+#include "mealkit/core/Zip.h"
+#include "mealkit/jobs/Jobs.h"
+#include "mealkit/core/Clock.h"
+#include "mealkit/platform/Socket.h"
+#include "mealkit/core/Reflect.h"
+#include "mealkit/core/TextFormat.h"
+#include "mealkit/physics/PhysicsWorld.h"
+#include "mealkit/platform/Input.h"
+#include "mealkit/platform/Pack.h"
+#include "mealkit/platform/Paths.h"
+
+#include "TestRegistry.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+using namespace mealkit;
+
+namespace {
+
+std::vector<u64> runPhysics(physics::PhysicsWorld& w, std::vector<physics::BodyId>& bodies, u32 ticks, u32 startTick) {
+    std::vector<u64> hashes;
+    for (u32 t = 0; t < ticks; ++t) {
+        const u32 tick = startTick + t;
+        if (tick == 30) {
+            w.destroy(bodies[3]);
+            physics::BodyDesc d;
+            d.position = {0.5f, 12.0f, 0.25f};
+            bodies[3] = w.createSphere(0.4f, d);
+        }
+        if (tick % 7 == 0) w.addLinearVelocity(bodies[tick % bodies.size()], {1.0f, 3.0f, -0.5f});
+        w.step(1.0f / 30.0f, 2);
+        Hasher h;
+        w.hashState(h);
+        for (physics::BodyId id : bodies) h.add(id);
+        hashes.push_back(h.value);
+    }
+    return hashes;
+}
+
+TEST_CASE(physics, physics_snapshot) {
+    physics::PhysicsWorld w;
+    w.init(1024, 2);
+    w.setGravity({0.0f, -20.0f, 0.0f});
+    physics::BodyDesc ground;
+    ground.motion = physics::Motion::Static;
+    ground.position = {0.0f, -0.5f, 0.0f};
+    w.createBox({20.0f, 0.5f, 20.0f}, ground);
+    Pcg32 rng(7);
+    std::vector<physics::BodyId> bodies;
+    for (int i = 0; i < 60; ++i) {
+        physics::BodyDesc d;
+        d.position = {rng.range(-3.0f, 3.0f), rng.range(1.0f, 10.0f), rng.range(-3.0f, 3.0f)};
+        bodies.push_back(w.createBox({0.3f, 0.3f, 0.3f}, d));
+    }
+    runPhysics(w, bodies, 20, 0);
+
+    physics::PhysicsSnapshot snap;
+    w.save(snap);
+    const std::vector<physics::BodyId> savedBodies = bodies;
+    const std::vector<u64> first = runPhysics(w, bodies, 40, 20); // bodies change at tick 30
+    const physics::BodyId newBody = bodies[3];
+
+    TEST_CHECK(w.restore(snap));
+    bodies = savedBodies;
+    const std::vector<u64> second = runPhysics(w, bodies, 40, 20);
+    TEST_CHECK(first == second);
+    TEST_CHECK(bodies[3] == newBody); // the recreated body's id is the same too
+    TEST_CHECK(w.bodyCount() == 61);
+    std::printf("  physics snapshot: %zu bytes for 61 bodies\n", snap.byteSize());
+}
+
+// E7 links: five kinds between a static anchor and a hanging box, the same result with 1 and 4 threads, restore gives the same run, a weak link breaks
+TEST_CASE(physics, physics_links) {
+    auto run = [](u32 threads, bool restoreMidway, f32 breakForce, bool& broken) {
+        physics::PhysicsWorld w;
+        w.init(1024, threads);
+        w.setGravity({0.0f, -10.0f, 0.0f});
+        physics::BodyDesc fixedBody;
+        fixedBody.motion = physics::Motion::Static;
+        fixedBody.position = {0.0f, 10.0f, 0.0f};
+        const physics::BodyId anchor = w.createBox({0.2f, 0.2f, 0.2f}, fixedBody);
+        std::vector<physics::BodyId> boxes;
+        for (u32 i = 0; i < 5; ++i) {
+            physics::BodyDesc d;
+            d.position = {static_cast<f32>(i) * 2.0f - 4.0f, 8.0f, 0.0f};
+            const physics::BodyId box = w.createBox({0.3f, 0.3f, 0.3f}, d);
+            boxes.push_back(box);
+            physics::LinkDesc l;
+            l.kind = static_cast<physics::LinkKind>(i);
+            l.pivot = {d.position.x, 10.0f, 0.0f};
+            l.pivot2 = d.position;
+            l.axis = i == 1 ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{0.0f, 0.0f, 1.0f};
+            l.limitMin = i == 1 ? -1.0f : 0.0f;
+            l.limitMax = i == 1 ? 1.0f : 0.0f;
+            l.breakForce = i == 3 ? breakForce : 0.0f;
+            TEST_CHECK(w.createLink(anchor, box, l) != physics::kInvalidLink);
+        }
+        TEST_CHECK(w.linkCount() == 5);
+        physics::PhysicsSnapshot snap;
+        for (int tick = 0; tick < 90; ++tick) {
+            if (tick == 30) w.save(snap);
+            if (tick == 60 && restoreMidway) {
+                TEST_CHECK(w.restore(snap));
+                tick = 30;
+                restoreMidway = false;
+            }
+            w.step(1.0f / 30.0f);
+        }
+        broken = w.linkBroken(3);
+        Hasher h;
+        w.hashState(h);
+        return h.value;
+    };
+    bool b1 = false, b4 = false, br = false, weak = false;
+    const u64 one = run(1, false, 0.0f, b1);
+    const u64 four = run(4, false, 0.0f, b4);
+    const u64 restored = run(2, true, 0.0f, br);
+    TEST_CHECK(one == four);
+    TEST_CHECK(one == restored);
+    TEST_CHECK(!b1 && !b4 && !br);
+    run(2, false, 1.0f, weak); // 1 N cannot hold a hanging box
+    TEST_CHECK(weak);
+}
+
+// Late join: a snapshot written as bytes gives the same result even when cleared into and loaded in another World (with other bodies)
+// 2D games (PhysicsWorld::setPlane2D): bodies knocked sideways and spun stay on z = 0 and turn only about z; characters too
+TEST_CASE(physics, physics_plane2d) {
+    physics::PhysicsWorld w;
+    w.init(256, 1);
+    w.setPlane2D(true);
+    w.setGravity({0.0f, -20.0f, 0.0f});
+    physics::BodyDesc ground;
+    ground.motion = physics::Motion::Static;
+    ground.position = {0.0f, -0.5f, 0.0f};
+    w.createBox({20.0f, 0.5f, 20.0f}, ground);
+    physics::BodyDesc slope; // tilted about x: would slide boxes toward -z/+z in 3D
+    slope.motion = physics::Motion::Static;
+    slope.position = {0.0f, 1.0f, 0.0f};
+    slope.rotation = quatFromAxisAngle({1.0f, 0.0f, 0.0f}, 0.5f);
+    w.createBox({2.0f, 0.2f, 2.0f}, slope);
+    physics::BodyDesc d;
+    d.position = {0.3f, 4.0f, 0.0f};
+    const physics::BodyId box = w.createBox({0.3f, 0.3f, 0.3f}, d);
+    w.setLinearVelocity(box, {2.0f, 0.0f, 5.0f});
+    physics::CharacterDesc cd;
+    cd.position = {-4.0f, 1.0f, 0.0f};
+    const physics::CharacterId character = w.createCharacter(cd);
+    for (int i = 0; i < 120; ++i) {
+        w.moveCharacter(character, {1.0f, 0.0f, 3.0f}, {0.0f, -20.0f, 0.0f}, 1.0f / 30.0f, 0.3f, 0.3f);
+        w.step(1.0f / 30.0f);
+    }
+    TEST_CHECK(std::abs(w.position(box).z) < 1e-4f);
+    const Quat q = w.rotation(box); // only about z: x and y parts stay 0
+    TEST_CHECK(std::abs(q.x) < 1e-4f && std::abs(q.y) < 1e-4f);
+    TEST_CHECK(std::abs(w.characterPosition(character).z) < 1e-4f);
+    TEST_CHECK(w.characterPosition(character).x > -3.0f); // it still moved along x
+}
+
+TEST_CASE(physics, physics_snapshot_bytes) {
+    auto build = [](physics::PhysicsWorld& w, int count, std::vector<physics::BodyId>& bodies) {
+        w.init(1024, 2);
+        w.setGravity({0.0f, -20.0f, 0.0f});
+        physics::BodyDesc ground;
+        ground.motion = physics::Motion::Static;
+        ground.position = {0.0f, -0.5f, 0.0f};
+        w.createBox({20.0f, 0.5f, 20.0f}, ground);
+        Pcg32 rng(9);
+        for (int i = 0; i < count; ++i) {
+            physics::BodyDesc d;
+            d.position = {rng.range(-3.0f, 3.0f), rng.range(1.0f, 10.0f), rng.range(-3.0f, 3.0f)};
+            bodies.push_back(i % 2 ? w.createSphere(0.3f, d) : w.createCapsule(0.3f, 0.2f, d));
+        }
+    };
+    physics::PhysicsWorld host, joiner;
+    std::vector<physics::BodyId> hostBodies, joinerBodies;
+    build(host, 40, hostBodies);
+    build(joiner, 7, joinerBodies); // different shapes for the same ids
+    runPhysics(host, hostBodies, 20, 0);
+
+    physics::PhysicsSnapshot snap, received;
+    host.save(snap);
+    std::vector<u8> bytes;
+    snap.write(bytes);
+    TEST_CHECK(received.read(bytes.data(), bytes.size()));
+    TEST_CHECK(!received.read(bytes.data(), bytes.size() / 2)); // truncated data
+    joiner.clearBodies();
+    TEST_CHECK(joiner.restore(received));
+    joinerBodies = hostBodies;
+    const std::vector<u64> a = runPhysics(host, hostBodies, 40, 20);
+    const std::vector<u64> b = runPhysics(joiner, joinerBodies, 40, 20);
+    TEST_CHECK(a == b);
+    std::printf("  physics snapshot bytes: %zu for 41 bodies\n", bytes.size());
+}
+
+// Contact events: the same list (sort order) even with different physics thread counts, and the same hash
+std::vector<physics::ContactEvent> runContacts(u32 threads, u64& hash) {
+    physics::PhysicsWorld w;
+    w.init(1024, threads);
+    w.setGravity({0.0f, -20.0f, 0.0f});
+    w.setContactEvents(1.0f, 16);
+    physics::BodyDesc ground;
+    ground.motion = physics::Motion::Static;
+    ground.position = {0.0f, -0.5f, 0.0f};
+    w.createBox({20.0f, 0.5f, 20.0f}, ground);
+    Pcg32 rng(11);
+    for (int i = 0; i < 200; ++i) {
+        physics::BodyDesc d;
+        d.position = {rng.range(-4.0f, 4.0f), rng.range(1.0f, 12.0f), rng.range(-4.0f, 4.0f)};
+        w.createBox({0.25f, 0.25f, 0.25f}, d);
+    }
+    std::vector<physics::ContactEvent> all;
+    for (int t = 0; t < 60; ++t) {
+        w.step(1.0f / 30.0f, 2);
+        TEST_CHECK(w.contacts().size() <= 16);
+        for (size_t i = 1; i < w.contacts().size(); ++i) TEST_CHECK(w.contacts()[i - 1].speed >= w.contacts()[i].speed);
+        all.insert(all.end(), w.contacts().begin(), w.contacts().end());
+    }
+    Hasher h;
+    w.hashState(h);
+    hash = h.value;
+    return all;
+}
+
+TEST_CASE(physics, physics_contact_events) {
+    u64 hashOne = 0, hashFour = 0;
+    const std::vector<physics::ContactEvent> one = runContacts(1, hashOne);
+    const std::vector<physics::ContactEvent> four = runContacts(4, hashFour);
+    TEST_CHECK(!one.empty() && one.size() == four.size() && hashOne == hashFour);
+    for (size_t i = 0; i < one.size() && i < four.size(); ++i)
+        TEST_CHECK(one[i].a == four[i].a && one[i].b == four[i].b && one[i].speed == four[i].speed &&
+                   one[i].point.x == four[i].point.x && one[i].point.y == four[i].point.y);
+    std::printf("  contact events: %zu in 60 ticks\n", one.size());
+}
+
+} // namespace
