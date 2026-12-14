@@ -16,11 +16,13 @@
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/GroupFilter.h>
+#include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
@@ -709,6 +711,27 @@ BodyId PhysicsWorld::createConvexHull(const Vec3* points, u32 count, const BodyD
     return m->add(result.Get(), desc);
 }
 
+BodyId PhysicsWorld::createMesh(const Vec3* triangles, u32 triangleCount, const BodyDesc& desc) {
+    if (triangleCount == 0) return kInvalidBody;
+    JPH::TriangleList list;
+    list.reserve(triangleCount);
+    for (u32 i = 0; i < triangleCount; ++i) {
+        const Vec3& a = triangles[i * 3];
+        const Vec3& b = triangles[i * 3 + 1];
+        const Vec3& c = triangles[i * 3 + 2];
+        list.push_back(JPH::Triangle(JPH::Float3(a.x, a.y, a.z), JPH::Float3(b.x, b.y, b.z), JPH::Float3(c.x, c.y, c.z)));
+    }
+    JPH::MeshShapeSettings settings(std::move(list));
+    JPH::ShapeSettings::ShapeResult result = settings.Create();
+    if (result.HasError()) {
+        MEALKIT_WARN("Physics: mesh shape failed (%s)", result.GetError().c_str());
+        return kInvalidBody;
+    }
+    BodyDesc fixed = desc;
+    fixed.motion = Motion::Static; // Jolt moves no mesh shapes
+    return m->add(result.Get(), fixed);
+}
+
 BodyId PhysicsWorld::createHeightField(const f32* heights, u32 size, Vec3 offset, f32 spacingX, f32 spacingZ,
                                        const BodyDesc& desc) {
     if (size < 2) return kInvalidBody;
@@ -975,6 +998,13 @@ bool PhysicsWorld::castRay(Vec3 origin, Vec3 direction, RayHit& hit, BodyId igno
     if (!m->system.GetNarrowPhaseQueryNoLock().CastRay(ray, result, {}, {}, filter)) return false;
     hit.body = result.mBodyID.GetIndexAndSequenceNumber();
     hit.fraction = result.mFraction;
+    JPH::BodyLockRead lock(m->system.GetBodyLockInterfaceNoLock(), result.mBodyID);
+    if (lock.Succeeded()) {
+        JPH::Vec3 n = lock.GetBody().GetWorldSpaceSurfaceNormal(result.mSubShapeID2, ray.GetPointOnRay(result.mFraction));
+        if (result.mFraction <= 0.0f) n = -ray.mDirection.Normalized(); // started inside a solid: no surface, face back along the ray
+        else if (n.Dot(ray.mDirection) > 0.0f) n = -n;                  // a back face (double-sided mesh): face the ray's origin
+        hit.normal = fromJ(n);
+    }
     return true;
 }
 

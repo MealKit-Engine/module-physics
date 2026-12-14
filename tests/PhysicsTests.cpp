@@ -252,4 +252,33 @@ TEST_CASE(physics, physics_contact_events) {
     std::printf("  contact events: %zu in 60 ticks\n", one.size());
 }
 
+// Mesh shape (static triangle mesh, asset::Model::collisionTriangles): a closed 2 m box wound outward. A ray from above hits its top,
+// a sphere dropped on it comes to rest on it, and a mesh's body is static whatever the desc says
+TEST_CASE(physics, physics_mesh) {
+    physics::PhysicsWorld w;
+    w.init(64, 2);
+    w.setGravity({0.0f, -20.0f, 0.0f});
+    const Vec3 c[8] = {{-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1}, {-1, -1, 1}, {1, -1, 1}, {1, 1, 1}, {-1, 1, 1}};
+    // quads as (a, b, c, d) with cross(b - a, d - a) pointing out
+    const int quads[6][4] = {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 4, 7, 3}, {1, 2, 6, 5}, {3, 7, 6, 2}, {0, 1, 5, 4}};
+    std::vector<Vec3> tris;
+    for (const auto& q : quads) {
+        for (int k : {q[0], q[1], q[2], q[0], q[2], q[3]}) tris.push_back(c[k]);
+        TEST_CHECK(dot(cross(c[q[1]] - c[q[0]], c[q[3]] - c[q[0]]), (c[q[0]] + c[q[2]]) * 0.5f) > 0.0f); // outward
+    }
+    physics::BodyDesc d;
+    d.motion = physics::Motion::Dynamic; // ignored: meshes are static
+    const physics::BodyId mesh = w.createMesh(tris.data(), static_cast<u32>(tris.size() / 3), d);
+    TEST_CHECK(mesh != physics::kInvalidBody);
+    TEST_CHECK(w.createMesh(nullptr, 0, d) == physics::kInvalidBody);
+    physics::RayHit hit;
+    TEST_CHECK(w.castRay({0.2f, 5.0f, 0.3f}, {0.0f, -10.0f, 0.0f}, hit) && hit.body == mesh && std::fabs(hit.fraction - 0.4f) < 1e-3f);
+    physics::BodyDesc ball;
+    ball.position = {0.3f, 4.0f, -0.2f};
+    const physics::BodyId b = w.createSphere(0.5f, ball);
+    for (int i = 0; i < 120; ++i) w.step(1.0f / 30.0f, 2);
+    TEST_CHECK(std::fabs(w.position(b).y - 1.5f) < 0.05f);
+    TEST_CHECK(w.position(mesh).y == 0.0f);
+}
+
 } // namespace

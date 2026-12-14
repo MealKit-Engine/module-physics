@@ -100,7 +100,8 @@ struct LinkDesc {
 
 struct RayHit {
     BodyId body = kInvalidBody;
-    f32 fraction = 1.0f; // 0..1, fraction of the ray length
+    f32 fraction = 1.0f;  // 0..1, fraction of the ray length
+    Vec3 normal{0, 1, 0}; // surface normal at the hit (unit, world space, facing the ray's origin; -direction when the ray starts inside)
 };
 
 // Newly touching body pairs (for sound/effects). Not state but material for view notifications: not in the hash/snapshots.
@@ -155,6 +156,9 @@ public:
     BodyId createCapsule(f32 halfHeight, f32 radius, const BodyDesc& desc); // halfHeight = half of the cylinder part
     // Convex hull. For point sets that can't form one, a bounding box is used instead.
     BodyId createConvexHull(const Vec3* points, u32 count, const BodyDesc& desc);
+    // Triangle mesh (static only: desc.motion is ignored): 3 corners per triangle, front faces wound so cross(b - a, c - a) points out
+    // (asset::Model::collisionTriangles). Rays and bodies hit the front faces; give closed shapes. For an empty list, kInvalidBody
+    BodyId createMesh(const Vec3* triangles, u32 triangleCount, const BodyDesc& desc);
     // Height field (terrain, static): size x size heights in meters, grid order (index = z * size + x). Sample (x, z) is at
     // desc.position + offset + (x * spacingX, height, z * spacingZ). Triangles split along (x, z)-(x + 1, z + 1)
     BodyId createHeightField(const f32* heights, u32 size, Vec3 offset, f32 spacingX, f32 spacingZ, const BodyDesc& desc);
