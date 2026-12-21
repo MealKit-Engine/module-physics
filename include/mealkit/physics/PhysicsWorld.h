@@ -112,6 +112,14 @@ struct ContactEvent {
     f32 speed = 0.0f; // approach speed along the normal at the moment of contact (m/s)
 };
 
+// Buoyancy of a body in a water volume with a flat, horizontal surface (PhysicsWorld::applyBuoyancy)
+struct BuoyancyDesc {
+    f32 buoyancy = 1.5f;     // lift compared with the body's weight when fully under water: above 1 floats, below 1 sinks (independent of mass)
+    f32 linearDrag = 0.5f;   // water resistance to moving and turning (Jolt's drag coefficients)
+    f32 angularDrag = 0.05f;
+    Vec3 flow;               // velocity of the water (m/s): the drag pulls bodies along
+};
+
 // Snapshot of the whole physics state (body list, shapes, velocities, contact cache). Used only within the same process (rewind, shadow simulation).
 class PhysicsSnapshot {
 public:
@@ -206,6 +214,10 @@ public:
     void addLinearVelocity(BodyId body, Vec3 delta); // velocity change independent of mass
     void setTransform(BodyId body, Vec3 position, Quat rotation);
     bool isActive(BodyId body) const;
+    // Lift, righting torque and drag for the part of a dynamic body under the plane y = surfaceY, under the world's gravity.
+    // Returns false (nothing done) for a dry, static, kinematic (characters too) or sleeping body. Call before step(), in a fixed order, only for
+    // bodies inside the water's x/z bounds: the plane is endless. Doesn't keep a body awake, so one that settles in the water can sleep.
+    bool applyBuoyancy(BodyId body, f32 surfaceY, const BuoyancyDesc& water, f32 dt);
 
     // Ray: from origin along direction (length = max distance). The ignore body and bodies of ignoreGroup (if nonzero) are ignored.
     bool castRay(Vec3 origin, Vec3 direction, RayHit& hit, BodyId ignore = kInvalidBody, u32 ignoreGroup = 0) const;

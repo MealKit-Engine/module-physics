@@ -991,6 +991,17 @@ void PhysicsWorld::setTransform(BodyId body, Vec3 position, Quat rotation) {
 
 bool PhysicsWorld::isActive(BodyId body) const { return m->bi().IsActive(JPH::BodyID(body)); }
 
+bool PhysicsWorld::applyBuoyancy(BodyId body, f32 surfaceY, const BuoyancyDesc& water, f32 dt) {
+    // Not BodyInterface::ApplyBuoyancyImpulse: it restarts the sleep timer on every call, so a body resting in water would never sleep
+    const JPH::BodyLockWrite lock(m->system.GetBodyLockInterfaceNoLock(), JPH::BodyID(body));
+    if (!lock.Succeeded()) return false;
+    JPH::Body& b = lock.GetBody();
+    if (!b.IsDynamic() || !b.IsActive()) return false; // a sleeping body already rests in balance
+    const Vec3 p = position(body); // the plane point right above the body, so the numbers stay small far from the origin
+    return b.ApplyBuoyancyImpulse(toJR({p.x, surfaceY, p.z}), JPH::Vec3::sAxisY(), water.buoyancy, water.linearDrag, water.angularDrag,
+                                  toJ(water.flow), m->system.GetGravity(), dt);
+}
+
 bool PhysicsWorld::castRay(Vec3 origin, Vec3 direction, RayHit& hit, BodyId ignore, u32 ignoreGroup) const {
     const JPH::RRayCast ray{toJR(origin), toJ(direction)};
     JPH::RayCastResult result;

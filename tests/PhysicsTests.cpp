@@ -176,6 +176,68 @@ TEST_CASE(physics, physics_plane2d) {
     TEST_CHECK(w.characterPosition(character).x > -3.0f); // it still moved along x
 }
 
+// Water (applyBuoyancy): light bodies float half under, heavy ones sink, the flow carries them, and the result is the same across
+// thread counts and a snapshot restore
+TEST_CASE(physics, physics_buoyancy) {
+    constexpr f32 kDt = 1.0f / 30.0f;
+    bool returns = true;
+    auto run = [&](u32 threads, bool restore) {
+        physics::PhysicsWorld w;
+        w.init(64, threads);
+        w.setGravity({0.0f, -20.0f, 0.0f});
+        physics::BodyDesc d;
+        d.position = {0.0f, 2.0f, 0.0f};
+        d.rotation = quatFromAxisAngle({0.0f, 0.0f, 1.0f}, 0.3f);
+        const physics::BodyId light = w.createBox({0.5f, 0.5f, 0.5f}, d);
+        d.position = {5.0f, 2.0f, 0.0f};
+        const physics::BodyId heavy = w.createBox({0.5f, 0.5f, 0.5f}, d);
+        physics::BodyDesc fixed;
+        fixed.motion = physics::Motion::Static;
+        fixed.position = {10.0f, -1.0f, 0.0f};
+        const physics::BodyId wall = w.createBox({0.5f, 0.5f, 0.5f}, fixed);
+
+        physics::BuoyancyDesc floats;
+        floats.buoyancy = 2.0f;
+        floats.linearDrag = 1.0f;
+        floats.angularDrag = 0.5f;
+        physics::BuoyancyDesc sinks = floats;
+        sinks.buoyancy = 0.5f;
+        returns &= !w.applyBuoyancy(light, 0.0f, floats, kDt); // still above the water
+        returns &= !w.applyBuoyancy(wall, 0.0f, floats, kDt);  // static
+
+        auto tick = [&] {
+            w.applyBuoyancy(light, 0.0f, floats, kDt);
+            w.applyBuoyancy(heavy, 0.0f, sinks, kDt);
+            w.step(kDt, 2);
+        };
+        for (int i = 0; i < 100; ++i) tick();
+        physics::PhysicsSnapshot snap;
+        w.save(snap);
+        for (int i = 0; i < 100; ++i) tick();
+        if (restore) {
+            returns &= w.restore(snap);
+            for (int i = 0; i < 100; ++i) tick();
+        }
+        for (int i = 0; i < 400; ++i) tick();
+        TEST_CHECK(std::abs(w.position(light).y) < 0.15f); // twice the lift of its weight: rests half under
+        TEST_CHECK(w.position(heavy).y < -3.0f);
+        TEST_CHECK(!w.isActive(light)); // settled: asleep, not kept awake by the water
+
+        const f32 x = w.position(light).x;
+        floats.flow = {1.0f, 0.0f, 0.0f};
+        w.addLinearVelocity(light, {0.0f, -0.5f, 0.0f}); // wakes it (a sleeping body ignores the water)
+        for (int i = 0; i < 90; ++i) tick();
+        TEST_CHECK(w.position(light).x > x + 0.5f);
+        Hasher h;
+        w.hashState(h);
+        return h.value;
+    };
+    const u64 one = run(1, false);
+    TEST_CHECK(one == run(4, false));
+    TEST_CHECK(one == run(2, true));
+    TEST_CHECK(returns);
+}
+
 TEST_CASE(physics, physics_snapshot_bytes) {
     auto build = [](physics::PhysicsWorld& w, int count, std::vector<physics::BodyId>& bodies) {
         w.init(1024, 2);
