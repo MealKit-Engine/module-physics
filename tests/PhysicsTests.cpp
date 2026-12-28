@@ -343,4 +343,49 @@ TEST_CASE(physics, physics_mesh) {
     TEST_CHECK(w.position(mesh).y == 0.0f);
 }
 
+// What a navmesh bake sees: every static shape in world space with outward faces, nothing that moves
+TEST_CASE(physics, static_triangles) {
+    physics::PhysicsWorld w;
+    w.init(64, 1);
+    std::vector<Vec3> tris;
+    w.staticTriangles(tris);
+    TEST_CHECK(tris.empty());
+    physics::BodyDesc d;
+    d.motion = physics::Motion::Static;
+    d.position = {10.0f, 2.0f, -4.0f};
+    w.createBox({1.0f, 2.0f, 3.0f}, d);
+    w.staticTriangles(tris);
+    TEST_CHECK(tris.size() == 12 * 3);
+    Vec3 lo = tris[0], hi = tris[0];
+    for (size_t i = 0; i < tris.size(); i += 3) {
+        const Vec3 center = (tris[i] + tris[i + 1] + tris[i + 2]) / 3.0f;
+        TEST_CHECK(dot(cross(tris[i + 1] - tris[i], tris[i + 2] - tris[i]), center - d.position) > 0.0f); // faces point out
+        for (size_t k = i; k < i + 3; ++k) {
+            lo = {std::min(lo.x, tris[k].x), std::min(lo.y, tris[k].y), std::min(lo.z, tris[k].z)};
+            hi = {std::max(hi.x, tris[k].x), std::max(hi.y, tris[k].y), std::max(hi.z, tris[k].z)};
+        }
+    }
+    TEST_CHECK(length(lo - Vec3{9.0f, 0.0f, -7.0f}) < 1e-4f && length(hi - Vec3{11.0f, 4.0f, -1.0f}) < 1e-4f);
+
+    const size_t box = tris.size();
+    d.motion = physics::Motion::Dynamic;
+    w.createBox({1.0f, 1.0f, 1.0f}, d);
+    tris.clear();
+    w.staticTriangles(tris);
+    TEST_CHECK(tris.size() == box); // a moving body isn't level geometry
+
+    const f32 heights[9] = {0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f}; // a ridge along z
+    d.position = {};
+    w.createHeightField(heights, 3, {}, 1.0f, 1.0f, d);
+    tris.clear();
+    w.staticTriangles(tris);
+    TEST_CHECK(tris.size() == box + 8 * 3);
+    f32 top = 0.0f;
+    for (size_t i = box; i < tris.size(); i += 3) {
+        TEST_CHECK(cross(tris[i + 1] - tris[i], tris[i + 2] - tris[i]).y > 0.0f); // terrain faces up
+        for (size_t k = i; k < i + 3; ++k) top = std::max(top, tris[k].y);
+    }
+    TEST_CHECK(std::fabs(top - 1.0f) < 1e-2f);
+}
+
 } // namespace

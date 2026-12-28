@@ -222,6 +222,10 @@ public:
     // Ray: from origin along direction (length = max distance). The ignore body and bodies of ignoreGroup (if nonzero) are ignored.
     bool castRay(Vec3 origin, Vec3 direction, RayHit& hit, BodyId ignore = kInvalidBody, u32 ignoreGroup = 0) const;
 
+    // Appends the surface of every static body as triangles in world space (3 corners each, front faces wound so cross(b - a, c - a) points
+    // out), bodies in creation order: what characters can stand on and bump into, for a navmesh bake (asset/SceneNavMesh.h)
+    void staticTriangles(std::vector<Vec3>& out) const;
+
     // Adds all body states to the hash in creation order (for desync detection).
     void hashState(Hasher& hasher) const;
     // Values put into the hash, one line per body (desync dump, game/DesyncDump.h): "body <seq> <id> p x y z q x y z w v x y z w x y z".
