@@ -314,6 +314,34 @@ TEST_CASE(physics, physics_contact_events) {
     std::printf("  contact events: %zu in 60 ticks\n", one.size());
 }
 
+// wake(): what slept on a body that goes away falls, what is elsewhere sleeps on. bounds(): the body's box in the world
+TEST_CASE(physics, physics_wake) {
+    physics::PhysicsWorld w;
+    w.init(16, 1);
+    w.setGravity({0.0f, -10.0f, 0.0f});
+    physics::BodyDesc d;
+    d.motion = physics::Motion::Static;
+    d.position = {0.0f, 1.0f, 0.0f};
+    const physics::BodyId table = w.createBox({1.0f, 1.0f, 1.0f}, d);
+    d.position = {10.0f, 1.0f, 0.0f};
+    w.createBox({1.0f, 1.0f, 1.0f}, d);
+    d.motion = physics::Motion::Dynamic;
+    d.position = {0.0f, 2.31f, 0.0f};
+    const physics::BodyId on = w.createBox({0.3f, 0.3f, 0.3f}, d);
+    d.position = {10.0f, 2.31f, 0.0f};
+    const physics::BodyId other = w.createBox({0.3f, 0.3f, 0.3f}, d);
+    for (int i = 0; i < 60; ++i) w.step(1.0f / 30.0f, 1);
+    TEST_CHECK(!w.isActive(on) && !w.isActive(other));
+    Vec3 lo, hi;
+    w.bounds(table, lo, hi);
+    TEST_CHECK(std::abs(lo.y) < 1e-4f && std::abs(hi.y - 2.0f) < 1e-4f && std::abs(lo.x + 1.0f) < 1e-4f);
+    w.destroy(table);
+    w.wake(lo - Vec3{0.1f, 0.1f, 0.1f}, hi + Vec3{0.1f, 0.1f, 0.1f});
+    TEST_CHECK(w.isActive(on) && !w.isActive(other));
+    for (int i = 0; i < 10; ++i) w.step(1.0f / 30.0f, 1);
+    TEST_CHECK(w.position(on).y < 2.0f);
+}
+
 // Mesh shape (static triangle mesh, asset::Model::collisionTriangles): a closed 2 m box wound outward. A ray from above hits its top,
 // a sphere dropped on it comes to rest on it, and a mesh's body is static whatever the desc says
 TEST_CASE(physics, physics_mesh) {
