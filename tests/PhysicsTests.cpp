@@ -265,6 +265,11 @@ TEST_CASE(physics, physics_snapshot_bytes) {
     snap.write(bytes);
     TEST_CHECK(received.read(bytes.data(), bytes.size()));
     TEST_CHECK(!received.read(bytes.data(), bytes.size() / 2)); // truncated data
+    for (size_t at = 0; at < bytes.size(); at += 1 + bytes.size() / 97) { // any changed byte is refused before Jolt sees it
+        std::vector<u8> damaged = bytes;
+        damaged[at] ^= 0x10;
+        TEST_CHECK(!received.read(damaged.data(), damaged.size()));
+    }
     joiner.clearBodies();
     TEST_CHECK(joiner.restore(received));
     joinerBodies = hostBodies;

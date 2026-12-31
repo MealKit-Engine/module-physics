@@ -1,5 +1,6 @@
 #include "mealkit/physics/PhysicsWorld.h"
 
+#include "mealkit/core/Hash.h"
 #include "mealkit/core/Log.h"
 #include "mealkit/core/Profile.h"
 #include "mealkit/jobs/Jobs.h"
@@ -313,6 +314,21 @@ bool readVector(JPH::StreamIn& in, std::vector<T>& v, u32 limit) {
 
 } // namespace
 
+namespace {
+// In front of the written bytes: [magic u32][checksum of the rest u64]. Jolt's readers trust what they are given (a changed
+// byte in a shape crashes them), so nothing reaches them that isn't byte for byte what a snapshot was written as. This is against
+// damage, not against someone who forges a snapshot: a late joiner has to trust the host it joins.
+constexpr u32 kSnapshotMagic = 0x53504B4Du; // "MKPS"
+constexpr size_t kSnapshotHeader = sizeof(u32) + sizeof(u64);
+
+u64 checksumOf(const u8* data, size_t size) {
+    Hasher h;
+    h.add(static_cast<u64>(size));
+    h.bytes(data, size);
+    return h.value;
+}
+} // namespace
+
 // Per body (id, BodyDesc, shape). Shapes are in Jolt binary format and identical shapes are written once (SaveWithChildren id table)
 void PhysicsSnapshot::write(std::vector<u8>& out) const {
     out.clear();
@@ -343,10 +359,24 @@ void PhysicsSnapshot::write(std::vector<u8>& out) const {
     writeValue(stream, m->nextLink);
     writeVector(stream, m->links);
     writeVector(stream, m->order);
+    const u64 checksum = checksumOf(out.data(), out.size());
+    u8 header[kSnapshotHeader];
+    std::memcpy(header, &kSnapshotMagic, sizeof(u32));
+    std::memcpy(header + sizeof(u32), &checksum, sizeof(u64));
+    out.insert(out.begin(), header, header + kSnapshotHeader);
 }
 
 bool PhysicsSnapshot::read(const u8* data, size_t size) {
-    std::vector<u8> bytes(data, data + size);
+    u32 magic = 0;
+    u64 checksum = 0;
+    if (size < kSnapshotHeader) return false;
+    std::memcpy(&magic, data, sizeof(magic));
+    std::memcpy(&checksum, data + sizeof(magic), sizeof(checksum));
+    if (magic != kSnapshotMagic || checksum != checksumOf(data + kSnapshotHeader, size - kSnapshotHeader)) {
+        MEALKIT_ERROR("Physics snapshot: the data is damaged");
+        return false;
+    }
+    std::vector<u8> bytes(data + kSnapshotHeader, data + size);
     ByteStateRecorder stream(bytes);
     Impl loaded;
     JPH::Shape::IDToShapeMap shapes;
