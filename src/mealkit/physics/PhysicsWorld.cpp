@@ -24,6 +24,7 @@
 #include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
@@ -707,6 +708,43 @@ BodyId PhysicsWorld::createConvexHull(const Vec3* points, u32 count, const BodyD
         BodyDesc shifted = desc;
         shifted.position = desc.position + rotate(desc.rotation, (lo + hi) * 0.5f);
         return createBox((hi - lo) * 0.5f, shifted);
+    }
+    return m->add(result.Get(), desc);
+}
+
+BodyId PhysicsWorld::createCompound(const ShapePart* parts, u32 count, const BodyDesc& desc) {
+    JPH::StaticCompoundShapeSettings compound;
+    u32 added = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const ShapePart& p = parts[i];
+        JPH::Ref<JPH::Shape> shape;
+        if (p.type == ShapePartType::Box) {
+            const Vec3 half{std::max(p.halfExtents.x, 0.01f), std::max(p.halfExtents.y, 0.01f), std::max(p.halfExtents.z, 0.01f)};
+            shape = new JPH::BoxShape(toJ(half), std::min(JPH::cDefaultConvexRadius, std::min({half.x, half.y, half.z}) * 0.5f));
+        } else if (p.type == ShapePartType::Sphere) {
+            shape = new JPH::SphereShape(std::max(p.radius, 0.01f));
+        } else if (p.type == ShapePartType::Capsule) {
+            shape = new JPH::CapsuleShape(std::max(p.halfHeight, 0.01f), std::max(p.radius, 0.01f));
+        } else {
+            JPH::Array<JPH::Vec3> pts;
+            pts.reserve(p.points.size());
+            for (const Vec3& v : p.points) pts.push_back(toJ(v));
+            JPH::ConvexHullShapeSettings hull(pts);
+            const JPH::ShapeSettings::ShapeResult result = hull.Create();
+            if (result.HasError()) {
+                MEALKIT_WARN("Physics: convex hull failed (%s), shape left out", result.GetError().c_str());
+                continue;
+            }
+            shape = result.Get();
+        }
+        compound.AddShape(toJ(p.position), toJ(p.rotation), shape);
+        ++added;
+    }
+    if (added == 0) return kInvalidBody;
+    const JPH::ShapeSettings::ShapeResult result = compound.Create();
+    if (result.HasError()) {
+        MEALKIT_WARN("Physics: compound shape failed (%s)", result.GetError().c_str());
+        return kInvalidBody;
     }
     return m->add(result.Get(), desc);
 }
