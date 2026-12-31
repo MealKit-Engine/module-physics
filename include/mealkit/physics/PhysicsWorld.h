@@ -104,6 +104,18 @@ struct RayHit {
     Vec3 normal{0, 1, 0}; // surface normal at the hit (unit, world space, facing the ray's origin; -direction when the ray starts inside)
 };
 
+// One shape of a compound body (PhysicsWorld::createCompound), placed in the body's space. Sizes below 0.01 are raised to it
+enum class ShapePartType : u8 { Box, Sphere, Capsule, Hull };
+struct ShapePart {
+    ShapePartType type = ShapePartType::Box;
+    Vec3 position;
+    Quat rotation;
+    Vec3 halfExtents;         // Box
+    f32 radius = 0.0f;        // Sphere, Capsule
+    f32 halfHeight = 0.0f;    // Capsule: half of the cylinder part, along the part's y
+    std::vector<Vec3> points; // Hull: in the part's space
+};
+
 // Newly touching body pairs (for sound/effects). Not state but material for view notifications: not in the hash/snapshots.
 struct ContactEvent {
     BodyId a = kInvalidBody; // a < b
@@ -164,6 +176,9 @@ public:
     BodyId createCapsule(f32 halfHeight, f32 radius, const BodyDesc& desc); // halfHeight = half of the cylinder part
     // Convex hull. For point sets that can't form one, a bounding box is used instead.
     BodyId createConvexHull(const Vec3* points, u32 count, const BodyDesc& desc);
+    // Several shapes as one body whose origin is desc.position (even for one shape away from it). A hull part that encloses no volume
+    // is left out; kInvalidBody when nothing is left
+    BodyId createCompound(const ShapePart* parts, u32 count, const BodyDesc& desc);
     // Triangle mesh (static only: desc.motion is ignored): 3 corners per triangle, front faces wound so cross(b - a, c - a) points out
     // (asset::Model::collisionTriangles). Rays and bodies hit the front faces; give closed shapes. For an empty list, kInvalidBody
     BodyId createMesh(const Vec3* triangles, u32 triangleCount, const BodyDesc& desc);
